@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.telecom.CallRedirectionService
 import android.telecom.PhoneAccountHandle
+import android.telephony.PhoneNumberUtils
 
 class BridgeCallRedirectionService : CallRedirectionService() {
     override fun onPlaceCall(
@@ -17,6 +18,19 @@ class BridgeCallRedirectionService : CallRedirectionService() {
         allowInteractiveResponse: Boolean
     ) {
         val number = handle.schemeSpecificPart.orEmpty()
+
+        // Emergency calls should normally never reach CallRedirectionService:
+        // Android Telecom explicitly excludes them. Keep a defensive pass-through
+        // here as well, so this app never cancels or sends an emergency number to VoIP.
+        if (PhoneNumberUtils.isEmergencyNumber(number)) {
+            getSharedPreferences("bridge", MODE_PRIVATE).edit()
+                .remove("pending_number")
+                .remove("last_callback_time")
+                .apply()
+            placeCallUnmodified()
+            return
+        }
+
         val digits = number.filter { it.isDigit() }
 
         getSharedPreferences("bridge", MODE_PRIVATE).edit()
@@ -25,10 +39,9 @@ class BridgeCallRedirectionService : CallRedirectionService() {
             .putString("last_four", digits.takeLast(4))
             .apply()
 
-        // Stop Android from sending this call to Samsung Phone.
+        // Normal non-emergency calls continue through the existing Google Voice flow.
         cancelCall()
 
-        // Try handing the dialed number directly to Google Voice.
         val dialIntent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)).apply {
             setPackage(MainActivity.VOICE_PACKAGE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
